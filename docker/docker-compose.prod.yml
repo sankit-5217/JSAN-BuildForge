@@ -1,0 +1,89 @@
+version: '3.8'
+
+# BuildForge Production Deployment
+# Usage: docker-compose -f docker/docker-compose.prod.yml up -d
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: buildforge-postgres-prod
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-buildforge}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - buildforge-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  backend:
+    image: ${BACKEND_IMAGE:-ghcr.io/${GITHUB_REPOSITORY}/backend:latest}
+    container_name: buildforge-backend-prod
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-buildforge}?schema=public
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID}
+      ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost}
+      STORAGE_PATH: /app/storage
+    volumes:
+      - storage_data:/app/storage
+    ports:
+      - "4000:4000"
+    networks:
+      - buildforge-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:4000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-ghcr.io/${GITHUB_REPOSITORY}/frontend:latest}
+    container_name: buildforge-frontend-prod
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      - buildforge-network
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  # Optional: Reverse proxy with SSL termination
+  # nginx-proxy:
+  #   image: nginx:alpine
+  #   container_name: buildforge-nginx-proxy
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./nginx.proxy.conf:/etc/nginx/conf.d/default.conf:ro
+  #     - ./certs:/etc/nginx/certs:ro
+  #   networks:
+  #     - buildforge-network
+  #   depends_on:
+  #     - frontend
+  #   restart: unless-stopped
+
+networks:
+  buildforge-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  storage_data:

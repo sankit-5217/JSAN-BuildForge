@@ -1,0 +1,262 @@
+// BuildForge Database Schema
+// Week 1: Core models for project setup
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// User model (for authentication - Week 6 will expand)
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String?
+  avatarUrl     String?
+  provider      String    @default("entra") // entra, github, etc.
+  providerId    String    @unique
+  role          Role      @default(DEVELOPER)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  projects      ProjectMember[]
+  builds        Build[]        @relation("BuildTriggeredBy")
+  artifacts     Artifact[]     @relation("ArtifactUploadedBy")
+  releases      Release[]      @relation("ReleaseCreatedBy")
+  auditLogs     AuditLog[]
+  apiKeys       ApiKey[]
+
+  @@map("users")
+}
+
+enum Role {
+  ADMIN
+  DEVELOPER
+  VIEWER
+}
+
+// Project model (Week 2: Project registration)
+model Project {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  repository  String?
+  branch      String   @default("main")
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  members     ProjectMember[]
+  builds      Build[]
+  artifacts   Artifact[]
+  releases    Release[]
+
+  @@map("projects")
+}
+
+model ProjectMember {
+  id        String       @id @default(cuid())
+  userId    String
+  projectId String
+  role      ProjectRole  @default(DEVELOPER)
+  joinedAt  DateTime     @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project   Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, projectId])
+  @@map("project_members")
+}
+
+enum ProjectRole {
+  OWNER
+  ADMIN
+  DEVELOPER
+  VIEWER
+}
+
+// Build model (Week 3: Build creation and history)
+model Build {
+  id          String      @id @default(cuid())
+  projectId   String
+  number      Int         // Auto-increment per project
+  status      BuildStatus @default(PENDING)
+  trigger     BuildTrigger @default(MANUAL)
+  branch      String
+  commitSha   String
+  commitMsg   String?
+  triggeredById String
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  duration    Int?        // in seconds
+  error       String?
+  logs        String?     // JSON string of log chunks
+  queuedAt    DateTime?   // When build was queued to a worker
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  project     Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  triggeredBy User        @relation("BuildTriggeredBy", fields: [triggeredById], references: [id])
+  artifacts   Artifact[]
+  worker      Worker?     @relation(fields: [workerId], references: [id])
+  workerId    String?
+
+  @@unique([projectId, number])
+  @@index([projectId, status])
+  @@index([projectId, createdAt])
+  @@map("builds")
+}
+
+enum BuildStatus {
+  PENDING
+  QUEUED
+  RUNNING
+  SUCCESS
+  FAILED
+  CANCELLED
+}
+
+enum BuildTrigger {
+  MANUAL
+  PUSH
+  PR
+  SCHEDULED
+  API
+}
+
+// Worker model (Week 4: Worker integration)
+model Worker {
+  id          String       @id @default(cuid())
+  name        String       @unique
+  status      WorkerStatus @default(OFFLINE)
+  lastSeen    DateTime?    @default(now())
+  capabilities String[]    // e.g., ["android", "ios", "docker"]
+  maxParallel Int          @default(1)
+  currentLoad Int          @default(0)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  builds      Build[]
+
+  @@map("workers")
+}
+
+enum WorkerStatus {
+  ONLINE
+  OFFLINE
+  BUSY
+  MAINTENANCE
+}
+
+// Artifact model (Week 5: Artifacts and releases)
+model Artifact {
+  id          String         @id @default(cuid())
+  projectId   String
+  buildId     String
+  name        String
+  type        ArtifactType
+  filePath    String         // Relative path in storage
+  fileSize    BigInt
+  checksum    String         // SHA256
+  uploadedById String
+  createdAt   DateTime       @default(now())
+
+  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  build       Build          @relation(fields: [buildId], references: [id], onDelete: Cascade)
+  uploadedBy  User           @relation("ArtifactUploadedBy", fields: [uploadedById], references: [id])
+  releases    ReleaseArtifact[]
+
+  @@index([projectId, createdAt])
+  @@index([buildId])
+  @@map("artifacts")
+}
+
+enum ArtifactType {
+  APK
+  AAB
+  IPA
+  ZIP
+  TAR_GZ
+  OTHER
+}
+
+// Release model (Week 5: Artifacts and releases)
+model Release {
+  id          String   @id @default(cuid())
+  projectId   String
+  version     String
+  title       String?
+  changelog   String?  // Markdown
+  status      ReleaseStatus @default(DRAFT)
+  publishedAt DateTime?
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy   User           @relation("ReleaseCreatedBy", fields: [createdById], references: [id])
+  artifacts   ReleaseArtifact[]
+
+  @@unique([projectId, version])
+  @@index([projectId, createdAt])
+  @@map("releases")
+}
+
+model ReleaseArtifact {
+  id        String   @id @default(cuid())
+  releaseId String
+  artifactId String
+  createdAt DateTime @default(now())
+
+  release   Release  @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+  artifact  Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+
+  @@unique([releaseId, artifactId])
+  @@map("release_artifacts")
+}
+
+enum ReleaseStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+// API Key model (Week 6: Authentication)
+model ApiKey {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  keyHash   String   @unique
+  prefix    String   // First 8 chars for identification
+  lastUsedAt DateTime?
+  expiresAt DateTime?
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("api_keys")
+}
+
+// Audit Log model (Week 6: Authentication, RBAC, audit logs)
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String
+  action    String
+  entity    String
+  entityId  String
+  metadata  Json?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([entity, entityId])
+  @@map("audit_logs")
+}

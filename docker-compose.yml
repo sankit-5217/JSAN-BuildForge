@@ -1,0 +1,453 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:16-alpine
+    container_name: jsan-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-jsan_buildforge}
+      POSTGRES_USER: ${POSTGRES_USER:-jsan}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-scripts:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-jsan} -d ${POSTGRES_DB:-jsan_buildforge}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 256M
+
+  # Redis for Celery and caching
+  redis:
+    image: redis:7-alpine
+    container_name: jsan-redis
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+
+  # MinIO for S3-compatible storage
+  minio:
+    image: minio/minio:latest
+    container_name: jsan-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MINIO_PROMETHEUS_URL: "http://prometheus:9090"
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Console
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 256M
+
+  # OpenBao (Vault) for secrets management
+  openbao:
+    image: openbao/openbao:latest
+    container_name: jsan-openbao
+    command: server -dev -dev-root-token-id="root-token" -dev-listen-address="0.0.0.0:8200"
+    environment:
+      VAULT_ADDR: "http://0.0.0.0:8200"
+      VAULT_TOKEN: "root-token"
+    ports:
+      - "8200:8200"
+      - "8201:8201"  # Cluster
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8200/v1/sys/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend_new
+      dockerfile: Dockerfile
+      target: production
+    container_name: jsan-backend
+    environment:
+      - APP_ENV=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-jsan}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-jsan_buildforge}
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-minioadmin}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-minioadmin}
+      - MINIO_BUCKET=jsan-buildforge
+      - MINIO_SECURE=false
+      - OPENBAO_URL=http://openbao:8200
+      - OPENBAO_TOKEN=root-token
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-changeme-in-production}
+      - JWT_ALGORITHM=RS256
+      - CORS_ORIGINS=["https://app.jsan.buildforge.io","http://localhost:3000"]
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      openbao:
+        condition: service_healthy
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Celery Worker - Default queue
+  worker-default:
+    build:
+      context: ./backend_new
+      dockerfile: Dockerfile
+      target: worker
+    container_name: jsan-worker-default
+    environment:
+      - APP_ENV=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-jsan}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-jsan_buildforge}
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-minioadmin}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-minioadmin}
+      - MINIO_BUCKET=jsan-buildforge
+      - MINIO_SECURE=false
+      - OPENBAO_URL=http://openbao:8200
+      - OPENBAO_TOKEN=root-token
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-changeme-in-production}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      openbao:
+        condition: service_healthy
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 512M
+    # Run multiple workers for default queue
+    command: ["celery", "-A", "app.core.celery_app", "worker", "--loglevel=info", "--queues=default", "--concurrency=4", "--prefetch-multiplier=1"]
+
+  # Celery Worker - Builds queue (heavy tasks)
+  worker-builds:
+    build:
+      context: ./backend_new
+      dockerfile: Dockerfile
+      target: worker
+    container_name: jsan-worker-builds
+    environment:
+      - APP_ENV=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-jsan}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-jsan_buildforge}
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-minioadmin}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-minioadmin}
+      - MINIO_BUCKET=jsan-buildforge
+      - MINIO_SECURE=false
+      - OPENBAO_URL=http://openbao:8200
+      - OPENBAO_TOKEN=root-token
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-changeme-in-production}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      openbao:
+        condition: service_healthy
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+        reservations:
+          memory: 1G
+    # Run with lower concurrency for heavy build tasks
+    command: ["celery", "-A", "app.core.celery_app", "worker", "--loglevel=info", "--queues=builds", "--concurrency=2", "--prefetch-multiplier=1"]
+
+  # Celery Worker - Notifications queue
+  worker-notifications:
+    build:
+      context: ./backend_new
+      dockerfile: Dockerfile
+      target: worker
+    container_name: jsan-worker-notifications
+    environment:
+      - APP_ENV=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-jsan}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-jsan_buildforge}
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-minioadmin}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-minioadmin}
+      - MINIO_BUCKET=jsan-buildforge
+      - MINIO_SECURE=false
+      - OPENBAO_URL=http://openbao:8200
+      - OPENBAO_TOKEN=root-token
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-changeme-in-production}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+    command: ["celery", "-A", "app.core.celery_app", "worker", "--loglevel=info", "--queues=notifications", "--concurrency=4"]
+
+  # Celery Worker - Cleanup queue
+  worker-cleanup:
+    build:
+      context: ./backend_new
+      dockerfile: Dockerfile
+      target: worker
+    container_name: jsan-worker-cleanup
+    environment:
+      - APP_ENV=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-jsan}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-jsan_buildforge}
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-minioadmin}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-minioadmin}
+      - MINIO_BUCKET=jsan-buildforge
+      - MINIO_SECURE=false
+      - OPENBAO_URL=http://openbao:8200
+      - OPENBAO_TOKEN=root-token
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-changeme-in-production}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+    command: ["celery", "-A", "app.core.celery_app", "worker", "--loglevel=info", "--queues=cleanup", "--concurrency=1"]
+
+  # Celery Beat Scheduler
+  beat:
+    build:
+      context: ./backend_new
+      dockerfile: Dockerfile
+      target: beat
+    container_name: jsan-beat
+    environment:
+      - APP_ENV=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-jsan}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-jsan_buildforge}
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-minioadmin}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-minioadmin}
+      - MINIO_BUCKET=jsan-buildforge
+      - MINIO_SECURE=false
+      - OPENBAO_URL=http://openbao:8200
+      - OPENBAO_TOKEN=root-token
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-changeme-in-production}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 64M
+
+  # Flower - Celery monitoring
+  flower:
+    image: mher/flower:latest
+    container_name: jsan-flower
+    environment:
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - FLOWER_PORT=5555
+      - FLOWER_BASIC_AUTH=${FLOWER_USER:-admin}:${FLOWER_PASSWORD:-changeme}
+    ports:
+      - "5555:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 64M
+
+  # Prometheus for metrics
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: jsan-prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.enable-lifecycle'
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 256M
+
+  # Grafana for dashboards
+  grafana:
+    image: grafana/grafana:latest
+    container_name: jsan-grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-changeme}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+    volumes:
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+
+  # Nginx reverse proxy
+  nginx:
+    image: nginx:alpine
+    container_name: jsan-nginx
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      - backend
+    networks:
+      - jsan-network
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+        reservations:
+          memory: 32M
+
+networks:
+  jsan-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+  prometheus_data:
+  grafana_data:

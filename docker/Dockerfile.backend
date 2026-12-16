@@ -1,0 +1,70 @@
+# BuildForge Backend - Multi-stage Docker Build
+# Stage 1: Base image with dependencies
+FROM node:20-alpine AS base
+
+# Install system dependencies
+RUN apk add --no-cache \
+    dumb-init \
+    postgresql-client
+
+# Create app user
+RUN addgroup -g 1001 -S nodejs && \
+    adduser -S nodejs -u 1001
+
+WORKDIR /app
+
+# Stage 2: Install dependencies
+FROM base AS deps
+
+# Copy package files
+COPY package*.json ./
+COPY backend/package*.json ./backend/
+COPY frontend/package*.json ./frontend/
+
+# Install all dependencies (including dev for build)
+RUN npm ci
+
+# Stage 3: Generate Prisma Client
+FROM deps AS prisma
+
+COPY backend/prisma ./backend/prisma/
+RUN npm run db:generate --workspace=backend
+
+# Stage 4: Build application
+FROM prisma AS builder
+
+COPY . .
+
+# Build backend only
+RUN npm run build --workspace=backend
+
+# Stage 5: Production image
+FROM base AS runner
+
+ENV NODE_ENV=production
+
+# Copy built application
+COPY --from=builder --chown=nodejs:nodejs /app/backend/dist ./backend/dist
+COPY --from=builder --chown=nodejs:nodejs /app/backend/node_modules ./backend/node_modules
+COPY --from=builder --chown=nodejs:nodejs /app/backend/package.json ./backend/package.json
+COPY --from=builder --chown=nodejs:nodejs /app/backend/prisma ./backend/prisma
+
+# Copy root package.json for workspace commands
+COPY --from=builder --chown=nodejs:nodejs /app/package.json ./package.json
+
+USER nodejs
+
+WORKDIR /app/backend
+
+# Expose port
+EXPOSE 4000
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+  CMD wget --no-verbose --tries=1 --spider http://localhost:4000/health || exit 1
+
+# Use dumb-init to handle signals properly
+ENTRYPOINT ["dumb-init", "--"]
+
+# Start the application
+CMD ["node", "dist/index.js"]

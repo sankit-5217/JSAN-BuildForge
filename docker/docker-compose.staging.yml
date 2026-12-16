@@ -1,0 +1,72 @@
+version: '3.8'
+
+# BuildForge Staging Deployment
+# Usage: docker-compose -f docker/docker-compose.staging.yml up -d
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: buildforge-postgres-staging
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: staging_password_change_me
+      POSTGRES_DB: buildforge_staging
+    volumes:
+      - postgres_staging_data:/var/lib/postgresql/data
+    networks:
+      - buildforge-staging-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  backend:
+    image: ghcr.io/${GITHUB_REPOSITORY:-buildforge}/backend:staging
+    container_name: buildforge-backend-staging
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://postgres:staging_password_change_me@postgres:5432/buildforge_staging?schema=public
+      JWT_SECRET: staging-secret-key-change-in-production
+      JWT_EXPIRES_IN: 7d
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID}
+      ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID}
+      FRONTEND_URL: http://staging.buildforge.local
+      STORAGE_PATH: /app/storage
+    volumes:
+      - storage_staging_data:/app/storage
+    ports:
+      - "4001:4000"
+    networks:
+      - buildforge-staging-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:4000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  frontend:
+    image: ghcr.io/${GITHUB_REPOSITORY:-buildforge}/frontend:staging
+    container_name: buildforge-frontend-staging
+    ports:
+      - "3000:80"
+    networks:
+      - buildforge-staging-network
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+networks:
+  buildforge-staging-network:
+    driver: bridge
+
+volumes:
+  postgres_staging_data:
+  storage_staging_data:

@@ -160,8 +160,10 @@ async def validate_entra_token(access_token: str) -> Optional[EntraTokenClaims]:
     try:
         # TODO: Implement proper JWKS validation in production
         # For development, decode without verification
+        # jwt.decode requires a key even with verify_signature=False
         payload = jwt.decode(
             access_token,
+            key="",  # dummy key, not used when verify_signature=False
             options={"verify_signature": False, "verify_aud": False},
         )
         return EntraTokenClaims(**payload)

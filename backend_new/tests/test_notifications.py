@@ -13,7 +13,7 @@ def create_mock_notification(mock_user):
     notification = MagicMock(spec=Notification)
     notification.id = uuid4()
     notification.user_id = mock_user.id
-    notification.type = NotificationType.BUILD_COMPLETED
+    notification.type = NotificationType.SUCCESS
     notification.channel = NotificationChannel.IN_APP
     notification.title = "Build Completed"
     notification.message = "Your build has completed successfully"
@@ -159,7 +159,7 @@ class TestNotificationPreferences:
         # Mock preference query
         mock_pref = MagicMock(spec=NotificationPreference)
         mock_pref.user_id = mock_user.id
-        mock_pref.notification_type = NotificationType.BUILD_COMPLETED
+        mock_pref.notification_type = NotificationType.SUCCESS
         mock_pref.channel = NotificationChannel.IN_APP
         mock_pref.enabled = True
 

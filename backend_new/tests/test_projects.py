@@ -108,7 +108,7 @@ class TestProjectEndpoints:
         mock_db.execute.return_value = mock_result
 
         response = await async_client.post(
-            "/api/v1/projects/",
+            "/api/v1/projects",
             json={"name": "New Project", "description": "Test description"},
             headers=auth_headers,
         )
@@ -138,7 +138,7 @@ class TestProjectEndpoints:
         mock_project_result.scalars.return_value.all.return_value = [mock_project]
         mock_db.execute.side_effect = [mock_result, mock_project_result]
 
-        response = await async_client.get("/api/v1/projects/", headers=auth_headers)
+        response = await async_client.get("/api/v1/projects", headers=auth_headers)
         assert response.status_code in [200, 401, 403, 500]
 
     @pytest.mark.asyncio

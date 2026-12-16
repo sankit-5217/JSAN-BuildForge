@@ -16,7 +16,7 @@ def create_mock_webhook(mock_project):
     webhook.name = "Build Complete Webhook"
     webhook.url = "https://example.com/webhook"
     webhook.secret = "webhook-secret"
-    webhook.events = [WebhookEvent.BUILD_COMPLETED, WebhookEvent.BUILD_FAILED]
+    webhook.events = [WebhookEvent.BUILD_SUCCESS, WebhookEvent.BUILD_FAILED]
     webhook.is_active = True
     webhook.retry_count = 3
     webhook.timeout_seconds = 30
@@ -156,25 +156,29 @@ class TestWebhookPublicEndpoints:
 
     @pytest.mark.asyncio
     @patch("app.api.v1.webhooks.get_db")
-    @patch("app.api.v1.webhooks.webhook_service")
-    async def test_receive_webhook(self, mock_webhook_service, mock_get_db, mock_project, async_client):
+    @patch("app.api.v1.webhooks.deliver_webhook_task")
+    async def test_receive_webhook(self, mock_deliver_task, mock_get_db, mock_project, async_client):
         """Test receiving a webhook payload (public endpoint)."""
-        mock_webhook_service.verify_signature.return_value = True
-        mock_webhook_service.process_webhook.return_value = None
+        mock_deliver_task.delay.return_value = None
 
         mock_db = AsyncMock()
         mock_get_db.return_value = mock_db
 
-        # Mock webhook lookup by secret
+        # Mock project lookup
+        mock_project_result = AsyncMock()
+        mock_project_result.scalar_one_or_none.return_value = mock_project
+
+        # Mock webhooks lookup
         mock_webhook = create_mock_webhook(mock_project)
-        mock_webhook_result = AsyncMock()
-        mock_webhook_result.scalar_one_or_none.return_value = mock_webhook
-        mock_db.execute.return_value = mock_webhook_result
+        mock_webhooks_result = AsyncMock()
+        mock_webhooks_result.scalars.return_value.all.return_value = [mock_webhook]
+
+        mock_db.execute.side_effect = [mock_project_result, mock_webhooks_result]
 
         response = await async_client.post(
-            f"/api/v1/webhooks/receive/{mock_webhook.secret}",
+            f"/api/v1/webhooks/incoming/{mock_project.slug}/{mock_webhook.secret}",
             json={"event": "build.completed", "data": {"build_id": str(uuid4())}},
-            headers={"X-BuildForge-Signature": "sha256=abc123"},
+            headers={"X-Webhook-Signature": "sha256=abc123"},
         )
         assert response.status_code in [200, 307, 400, 401, 404, 500]
 

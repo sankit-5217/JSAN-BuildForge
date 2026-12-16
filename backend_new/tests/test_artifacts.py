@@ -145,9 +145,8 @@ class TestArtifactEndpoints:
         mock_db.execute.side_effect = [mock_result, mock_build_result]
 
         response = await async_client.post(
-            "/api/v1/artifacts/upload-url",
+            f"/api/v1/artifacts/{mock_build.id}/upload/init",
             json={
-                "build_id": str(mock_build.id),
                 "filename": "app.apk",
                 "content_type": "application/vnd.android.package-archive",
                 "artifact_type": "apk"

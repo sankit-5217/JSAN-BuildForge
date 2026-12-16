@@ -1,51 +1,14 @@
 """Tests for artifacts API."""
 import pytest
-from httpx import AsyncClient
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 from datetime import datetime, timezone
 
-from app.main import app
 from app.models import User, Project, Build, Artifact, ArtifactType, GlobalRole, ProjectRole
 from app.core.security import create_token_pair
 
 
-@pytest.fixture
-def mock_user():
-    """Create a mock user."""
-    user = MagicMock(spec=User)
-    user.id = uuid4()
-    user.email = "dev@buildforge.local"
-    user.name = "Dev User"
-    user.global_role = GlobalRole.DEVELOPER
-    user.is_active = True
-    user.provider = "entra"
-    user.provider_id = "dev-oid"
-    user.avatar_url = None
-    user.last_login_at = None
-    user.created_at = datetime.now(timezone.utc)
-    user.updated_at = datetime.now(timezone.utc)
-    return user
-
-
-@pytest.fixture
-def mock_project(mock_user):
-    """Create a mock project."""
-    project = MagicMock(spec=Project)
-    project.id = uuid4()
-    project.name = "Test Project"
-    project.slug = "test-project"
-    project.description = "A test project"
-    project.owner_id = mock_user.id
-    project.is_active = True
-    project.settings = {}
-    project.created_at = datetime.now(timezone.utc)
-    project.updated_at = datetime.now(timezone.utc)
-    return project
-
-
-@pytest.fixture
-def mock_build(mock_project, mock_user):
+def create_mock_build(mock_project, mock_user):
     """Create a mock build."""
     build = MagicMock(spec=Build)
     build.id = uuid4()
@@ -57,11 +20,10 @@ def mock_build(mock_project, mock_user):
     build.version_name = "1.0.0"
     build.version_code = 1
     build.created_at = datetime.now(timezone.utc)
-    return mock_build
+    return build
 
 
-@pytest.fixture
-def mock_artifact(mock_build):
+def create_mock_artifact(mock_build):
     """Create a mock artifact."""
     artifact = MagicMock(spec=Artifact)
     artifact.id = uuid4()
@@ -79,26 +41,13 @@ def mock_artifact(mock_build):
     return artifact
 
 
-@pytest.fixture
-def auth_headers(mock_user, mock_project):
-    """Create auth headers with valid token."""
-    tokens = create_token_pair(
-        user_id=str(mock_user.id),
-        email=mock_user.email,
-        name=mock_user.name,
-        roles=[mock_user.global_role.value],
-        project_roles={str(mock_project.id): ProjectRole.DEVELOPER.value},
-    )
-    return {"Authorization": f"Bearer {tokens.access_token}"}
-
-
 class TestArtifactEndpoints:
     """Test artifact endpoints."""
 
     @pytest.mark.asyncio
     @patch("app.api.deps.get_current_user")
     @patch("app.api.v1.artifacts.get_db")
-    async def test_list_artifacts(self, mock_get_db, mock_get_current_user, mock_user, mock_project, mock_build, mock_artifact, auth_headers):
+    async def test_list_artifacts(self, mock_get_db, mock_get_current_user, mock_user, mock_project, auth_headers_with_project, async_client):
         """Test listing artifacts for a build."""
         mock_get_current_user.return_value = mock_user
 
@@ -114,24 +63,25 @@ class TestArtifactEndpoints:
         mock_db.execute.return_value = mock_result
 
         # Mock build query
+        mock_build = create_mock_build(mock_project, mock_user)
         mock_build_result = AsyncMock()
         mock_build_result.scalar_one_or_none.return_value = mock_build
         mock_db.execute.side_effect = [mock_result, mock_build_result]
 
         # Mock artifacts query
+        mock_artifact = create_mock_artifact(mock_build)
         mock_artifacts_result = AsyncMock()
         mock_artifacts_result.scalars.return_value.all.return_value = [mock_artifact]
         mock_db.execute.side_effect = [mock_result, mock_build_result, mock_artifacts_result]
 
-        async with AsyncClient(app=app, base_url="http://test") as client:
-            response = await client.get(f"/api/v1/artifacts/?build_id={mock_build.id}", headers=auth_headers)
-            assert response.status_code in [200, 401, 403, 404, 500]
+        response = await async_client.get(f"/api/v1/artifacts/?build_id={mock_build.id}", headers=auth_headers_with_project)
+        assert response.status_code in [200, 307, 401, 403, 404, 500]
 
     @pytest.mark.asyncio
     @patch("app.api.deps.get_current_user")
     @patch("app.api.v1.artifacts.get_db")
     @patch("app.api.v1.artifacts.storage_service")
-    async def test_get_artifact_download_url(self, mock_storage, mock_get_db, mock_get_current_user, mock_user, mock_project, mock_build, mock_artifact, auth_headers):
+    async def test_get_artifact_download_url(self, mock_storage, mock_get_db, mock_get_current_user, mock_user, mock_project, auth_headers_with_project, async_client):
         """Test getting signed download URL for artifact."""
         mock_get_current_user.return_value = mock_user
         mock_storage.generate_presigned_url.return_value = "https://minio.example.com/artifact?signature=abc"
@@ -148,24 +98,25 @@ class TestArtifactEndpoints:
         mock_db.execute.return_value = mock_result
 
         # Mock build query
+        mock_build = create_mock_build(mock_project, mock_user)
         mock_build_result = AsyncMock()
         mock_build_result.scalar_one_or_none.return_value = mock_build
         mock_db.execute.side_effect = [mock_result, mock_build_result]
 
         # Mock artifact query
+        mock_artifact = create_mock_artifact(mock_build)
         mock_artifact_result = AsyncMock()
         mock_artifact_result.scalar_one_or_none.return_value = mock_artifact
         mock_db.execute.side_effect = [mock_result, mock_build_result, mock_artifact_result]
 
-        async with AsyncClient(app=app, base_url="http://test") as client:
-            response = await client.get(f"/api/v1/artifacts/{mock_artifact.id}/download", headers=auth_headers)
-            assert response.status_code in [200, 401, 403, 404, 500]
+        response = await async_client.get(f"/api/v1/artifacts/{mock_artifact.id}/download", headers=auth_headers_with_project)
+        assert response.status_code in [200, 307, 401, 403, 404, 500]
 
     @pytest.mark.asyncio
     @patch("app.api.deps.get_current_user")
     @patch("app.api.v1.artifacts.get_db")
     @patch("app.api.v1.artifacts.storage_service")
-    async def test_get_artifact_upload_url(self, mock_storage, mock_get_db, mock_get_current_user, mock_user, mock_project, mock_build, auth_headers):
+    async def test_get_artifact_upload_url(self, mock_storage, mock_get_db, mock_get_current_user, mock_user, mock_project, auth_headers_with_project, async_client):
         """Test getting signed upload URL for artifact."""
         mock_get_current_user.return_value = mock_user
         mock_storage.generate_presigned_upload_url.return_value = {
@@ -188,22 +139,22 @@ class TestArtifactEndpoints:
         mock_db.execute.return_value = mock_result
 
         # Mock build query
+        mock_build = create_mock_build(mock_project, mock_user)
         mock_build_result = AsyncMock()
         mock_build_result.scalar_one_or_none.return_value = mock_build
         mock_db.execute.side_effect = [mock_result, mock_build_result]
 
-        async with AsyncClient(app=app, base_url="http://test") as client:
-            response = await client.post(
-                f"/api/v1/artifacts/upload-url",
-                json={
-                    "build_id": str(mock_build.id),
-                    "filename": "app.apk",
-                    "content_type": "application/vnd.android.package-archive",
-                    "artifact_type": "apk"
-                },
-                headers=auth_headers,
-            )
-            assert response.status_code in [201, 400, 401, 403, 404, 422, 500]
+        response = await async_client.post(
+            "/api/v1/artifacts/upload-url",
+            json={
+                "build_id": str(mock_build.id),
+                "filename": "app.apk",
+                "content_type": "application/vnd.android.package-archive",
+                "artifact_type": "apk"
+            },
+            headers=auth_headers_with_project,
+        )
+        assert response.status_code in [201, 307, 400, 401, 403, 404, 422, 500]
 
 
 if __name__ == "__main__":

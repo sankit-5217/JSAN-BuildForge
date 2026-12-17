@@ -51,3 +51,36 @@ prisma/migrations/
 
 # Turbo
 .turbo/
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+# Secrets & signing material
+*.pem
+*.key
+*.keystore
+*.jks
+*.p12
+*.pfx
+.env
+.env.*
+!.env.example
+
+# Public keys are safe to keep
+!public.pem
+!*.public.pem

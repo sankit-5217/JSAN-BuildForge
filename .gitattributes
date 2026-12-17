@@ -1,0 +1,35 @@
+# Normalize line endings so both developers' machines produce identical diffs.
+# Without this, a Windows checkout with core.autocrlf=true rewrites every file
+# and every diff is polluted with CRLF noise.
+
+* text=auto eol=lf
+
+# Windows-native scripts must keep CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary files - never touched
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.tar binary
+*.apk binary
+*.aab binary
+*.keystore binary
+*.jks binary
+*.p12 binary
+*.pfx binary
+*.so binary
+*.dylib binary
+*.dll binary
+*.exe binary
+
+# Signing keys and secrets are binary-ish and must never be line-ending converted
+*.pem text eol=lf
+*.key text eol=lf

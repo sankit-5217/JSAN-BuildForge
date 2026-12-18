@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "BuildForge automated build engine - executes framework builds and produces signed artifacts"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "Proprietary - JSAN BuildForge"
+license = { text = "Proprietary - JSAN BuildForge" }
 
 dependencies = []
 

@@ -1,0 +1,92 @@
+name: Build Engine CI
+
+# The build engine is a standalone service owned by Developer 2. It has its
+# own workflow rather than a job inside ci.yml so that a failure here cannot
+# block the platform pipeline, and so the engine can be linted and tested
+# without the Node toolchain being installed.
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'services/build-engine/**'
+      - '.github/workflows/build-engine-ci.yml'
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'services/build-engine/**'
+      - '.github/workflows/build-engine-ci.yml'
+  workflow_dispatch:
+
+env:
+  PYTHON_VERSION: '3.12'
+
+jobs:
+  test:
+    name: Test, Lint and Type Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ./services/build-engine
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: services/build-engine/pyproject.toml
+
+      - name: Install build engine
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run pytest
+        run: pytest -ra
+
+      - name: Run ruff
+        run: ruff check .
+
+      - name: Run mypy
+        run: mypy src
+
+  # The engine must never carry signing material or credentials. This is a
+  # guard against a regression in .gitignore or a stray file in the package.
+  secret-scan:
+    name: Secret Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fail if signing material is tracked
+        run: |
+          echo "Checking that no key material is tracked in the build engine..."
+          tracked=$(git ls-files services/build-engine | grep -iE '\.(pem|key|keystore|jks|p12|pfx)$' || true)
+          if [ -n "$tracked" ]; then
+            echo "::error::Signing material is tracked under services/build-engine"
+            echo "$tracked"
+            exit 1
+          fi
+          echo "No signing material tracked."
+
+      - name: Fail if a private key appears in the engine source
+        run: |
+          echo "Checking the engine source for embedded private keys..."
+          # Only the tracked source tree is scanned: build outputs and virtual
+          # environments are excluded so the check cannot fail on a symlink or
+          # a compiled artifact. grep exits 1 when nothing matches, which is
+          # the success case here.
+          matches=$(git grep -Il -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- services/build-engine || true)
+          if [ -n "$matches" ]; then
+            echo "::error::A private key block was found in services/build-engine"
+            echo "$matches"
+            exit 1
+          fi
+          echo "No private key blocks found."

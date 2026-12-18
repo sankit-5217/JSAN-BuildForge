@@ -56,13 +56,16 @@ jobs:
     services:
       postgres:
         image: postgres:16-alpine
+        # The `env` context is not available under `services.<id>.env`, so these
+        # values are written out literally. They are throwaway CI credentials
+        # for an ephemeral container, not secrets.
         env:
-          POSTGRES_USER: ${{ env.POSTGRES_USER }}
-          POSTGRES_PASSWORD: ${{ env.POSTGRES_PASSWORD }}
-          POSTGRES_DB: ${{ env.POSTGRES_DB }}
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: buildforge
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U ${{ env.POSTGRES_USER }}"
+          --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 5
@@ -102,6 +105,40 @@ jobs:
           ENTRA_CLIENT_ID: dummy-client
 
   # ============================================================
+  # Build Engine Tests (Developer 2 - standalone service)
+  # ============================================================
+  build-engine-tests:
+    name: Build Engine Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ./services/build-engine
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build engine
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run pytest
+        run: pytest -ra
+
+      - name: Run ruff
+        run: ruff check .
+
+      - name: Run mypy
+        run: mypy src
+
+  # ============================================================
   # Frontend Tests
   # ============================================================
   frontend-tests:
@@ -132,7 +169,7 @@ jobs:
     name: Build All Workspaces
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [lint-and-typecheck, backend-tests, frontend-tests]
+    needs: [lint-and-typecheck, backend-tests, frontend-tests, build-engine-tests]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -241,7 +278,7 @@ jobs:
     name: Notify on Failure
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    needs: [lint-and-typecheck, backend-tests, frontend-tests, build, docker-build, security-scan]
+    needs: [lint-and-typecheck, backend-tests, frontend-tests, build-engine-tests, build, docker-build, security-scan]
     if: failure()
     steps:
       - name: Send failure notification
